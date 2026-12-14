@@ -1,0 +1,58 @@
+rules_version = '2';
+
+// Deploy with:  firebase deploy --only firestore:rules
+// (or paste into Firebase console → Firestore Database → Rules)
+//
+// Teachers: create a document in the `teachers` collection whose ID is the
+// teacher's email address in lowercase, e.g. teachers/jsmith@school.org
+// (no fields needed). Only do this in the Firebase console.
+//
+// To restrict the whole site to your school's Google accounts, set
+// SCHOOL_DOMAIN below, e.g. 'myschool.org'. Leave '' to allow any Google account.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function schoolDomain() { return 'pequeavalley.net'; }   // SCHOOL_DOMAIN
+
+    function signedIn() {
+      return request.auth != null
+        && (schoolDomain() == ''
+            || request.auth.token.email.lower().split('@')[1] == schoolDomain());
+    }
+    function isTeacher() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower()));
+    }
+
+    // One record per student, keyed by their Firebase Auth uid.
+    match /students/{uid} {
+      allow read:   if signedIn() && (request.auth.uid == uid || isTeacher());
+      allow create: if signedIn() && request.auth.uid == uid
+                    && request.resource.data.id == uid;
+      allow update: if signedIn() && request.auth.uid == uid
+                    && request.resource.data.id == uid
+                    && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isTeacher();
+    }
+
+    // One document per answered question. Write-once: students can add
+    // their own answers but never edit or delete them.
+    match /attempts/{attemptId} {
+      allow create: if signedIn()
+                    && request.resource.data.sid == request.auth.uid
+                    && request.resource.data.correct is bool
+                    && request.resource.data.qid is string;
+      allow read:   if isTeacher()
+                    || (signedIn() && resource.data.sid == request.auth.uid);
+      allow update: if false;
+      allow delete: if isTeacher();
+    }
+
+    // Teacher allowlist. Users may only check whether they themselves are on it.
+    match /teachers/{email} {
+      allow read:  if signedIn() && request.auth.token.email.lower() == email;
+      allow write: if false;
+    }
+  }
+}
